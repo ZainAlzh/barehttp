@@ -1,6 +1,6 @@
-//! Independent reference RFC 1952 / RFC 1951 gzip decoder used exclusively by `#[cfg(test)]`:
-//! differential tests hold `gzip.rs` to this decoder byte-for-byte and error-for-error across
-//! every vector and damaged copy.
+//! Independent reference RFC 1952 / RFC 1951 gzip decoder used by differential tests and
+//! fuzzing: differential checks hold `gzip.rs` to this decoder byte-for-byte and error-for-error
+//! across every vector, damaged copy, and fuzzed input.
 #![allow(dead_code)]
 
 use super::GzipError;

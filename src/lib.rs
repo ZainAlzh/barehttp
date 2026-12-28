@@ -83,3 +83,81 @@ where
         }
     }
 }
+
+/// Internal parser harnesses exposed for `fuzz/` targets and integration fuzz-regression tests.
+/// Not part of the semver-stable public API.
+#[doc(hidden)]
+pub mod _fuzz {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncRead, ReadBuf};
+
+    pub(crate) struct SliceReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        step: usize,
+    }
+
+    impl<'a> SliceReader<'a> {
+        pub(crate) fn new(data: &'a [u8], step: usize) -> Self {
+            Self {
+                data,
+                pos: 0,
+                step: step.max(1),
+            }
+        }
+    }
+
+    impl AsyncRead for SliceReader<'_> {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let avail = self.data.len() - self.pos;
+            let n = avail.min(self.step).min(buf.remaining());
+            if n > 0 {
+                buf.put_slice(&self.data[self.pos..self.pos + n]);
+                self.pos += n;
+            }
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    pub fn gzip_reference_decompress(
+        input: &[u8],
+        max_output: usize,
+    ) -> Result<Vec<u8>, crate::gzip::GzipError> {
+        crate::gzip::reference::decompress(input, max_output)
+    }
+
+    pub fn gzip_reference_crc32(bytes: &[u8]) -> u32 {
+        crate::gzip::reference::crc32(bytes)
+    }
+
+    pub fn parse_response_head(
+        head: &[u8],
+    ) -> Result<(bool, crate::StatusCode, crate::HeaderMap), String> {
+        crate::http::parse_response_head(head)
+    }
+
+    pub fn parse_content_length(headers: &crate::HeaderMap) -> Result<Option<u64>, crate::Error> {
+        crate::http::parse_content_length(headers)
+    }
+
+    pub fn decode_chunked(
+        input: &[u8],
+        read_step: usize,
+        max_body_bytes: usize,
+    ) -> Result<Vec<u8>, crate::Error> {
+        crate::http::decode_chunked_bytes(input, read_step, max_body_bytes)
+    }
+
+    pub fn read_ws_messages(
+        input: &[u8],
+        expect_masked: bool,
+        read_step: usize,
+    ) -> Result<Vec<crate::ws::Message>, crate::ws::WsError> {
+        crate::ws::read_ws_messages(input, expect_masked, read_step)
+    }
+}

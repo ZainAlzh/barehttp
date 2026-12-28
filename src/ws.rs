@@ -894,6 +894,28 @@ fn finish_data(opcode: u8, payload: Vec<u8>) -> Result<Message, WsError> {
     }
 }
 
+pub(crate) fn read_ws_messages(
+    input: &[u8],
+    expect_masked: bool,
+    read_step: usize,
+) -> Result<Vec<Message>, WsError> {
+    let mut reader = WsReader {
+        stream: crate::_fuzz::SliceReader::new(input, read_step),
+        buf: Vec::new(),
+        pos: 0,
+        expect_masked,
+        frag_opcode: None,
+        frag_buf: Vec::new(),
+    };
+    let mut msgs = Vec::new();
+    while let Some(res) =
+        crate::now_or_never(reader.next()).expect("in-memory SliceReader never returns Pending")
+    {
+        msgs.push(res?);
+    }
+    Ok(msgs)
+}
+
 /// Computes `base64(SHA-1(key || WS_GUID))` per RFC 6455 §4.2.2.
 pub fn compute_accept(key: &str) -> String {
     let mut input = Vec::with_capacity(key.len() + WS_GUID.len());

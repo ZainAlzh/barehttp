@@ -10,6 +10,7 @@ readme = "README.md"
 description = "Zero-unsafe, minimal-dependency async HTTP/1.1, SSE, RFC 6455 WebSocket, pure-Rust DEFLATE/gzip, and WHATWG URL stack over tokio + rustls"
 keywords = ["http", "websocket", "gzip", "deflate", "rustls"]
 categories = ["network-programming", "web-programming::http-client", "web-programming::websocket"]
+exclude = ["assets/", ".github/", "fuzz/"]
 
 [dependencies]
 aws-lc-rs = { version = "1", default-features = false, features = ["alloc", "aws-lc-sys", "prebuilt-nasm"] }

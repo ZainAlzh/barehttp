@@ -616,9 +616,8 @@ pub fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-#[cfg(test)]
 #[path = "gzip_reference.rs"]
-mod reference;
+pub(crate) mod reference;
 
 #[cfg(test)]
 pub(crate) mod tests {

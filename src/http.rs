@@ -1439,8 +1439,8 @@ enum ChunkedState {
     Done,
 }
 
-struct RawBody {
-    stream: Option<MaybeTlsStream>,
+struct RawBody<S = MaybeTlsStream> {
+    stream: Option<S>,
     buf: Vec<u8>,
     mode: BodyMode,
     keep_alive: bool,
@@ -1450,17 +1450,7 @@ struct RawBody {
     bytes_read: usize,
 }
 
-impl RawBody {
-    fn body_limit_err(&mut self) -> Error {
-        self.stream = None;
-        self.buf.clear();
-        self.mode = BodyMode::Exceeded;
-        Error::over_limit(
-            ErrorKind::Body,
-            format!("response body exceeds {}-byte limit", self.max_body_bytes),
-        )
-    }
-
+impl RawBody<MaybeTlsStream> {
     fn finish_to_pool(&mut self) {
         if self.keep_alive
             && self.buf.is_empty()
@@ -1470,27 +1460,6 @@ impl RawBody {
         } else {
             self.stream = None;
         }
-    }
-
-    async fn read_more(&mut self) -> Result<usize, Error> {
-        let Some(stream) = self.stream.as_mut() else {
-            return Ok(0);
-        };
-        let mut tmp = [0u8; 16 * 1024];
-        let n = match self.deadline {
-            Some(dl) => tokio::time::timeout_at(dl, stream.read(&mut tmp))
-                .await
-                .map_err(|_| Error::new(ErrorKind::Timeout, "body read timed out"))?
-                .map_err(|e| Error::new(ErrorKind::Body, format!("body read error: {e}")))?,
-            None => stream
-                .read(&mut tmp)
-                .await
-                .map_err(|e| Error::new(ErrorKind::Body, format!("body read error: {e}")))?,
-        };
-        if n > 0 {
-            self.buf.extend_from_slice(&tmp[..n]);
-        }
-        Ok(n)
     }
 
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, Error> {
@@ -1545,15 +1514,53 @@ impl RawBody {
                 self.bytes_read = self.bytes_read.saturating_add(out.len());
                 Ok(Some(out))
             }
-            BodyMode::Chunked(_) => self.next_chunked().await,
+            BodyMode::Chunked(_) => {
+                let out = self.next_chunked_inner().await?;
+                if out.is_none() {
+                    self.finish_to_pool();
+                }
+                Ok(out)
+            }
         }
     }
+}
 
-    async fn next_chunked(&mut self) -> Result<Option<Vec<u8>>, Error> {
+impl<S: tokio::io::AsyncRead + Unpin> RawBody<S> {
+    fn body_limit_err(&mut self) -> Error {
+        self.stream = None;
+        self.buf.clear();
+        self.mode = BodyMode::Exceeded;
+        Error::over_limit(
+            ErrorKind::Body,
+            format!("response body exceeds {}-byte limit", self.max_body_bytes),
+        )
+    }
+
+    async fn read_more(&mut self) -> Result<usize, Error> {
+        let Some(stream) = self.stream.as_mut() else {
+            return Ok(0);
+        };
+        let mut tmp = [0u8; 16 * 1024];
+        let n = match self.deadline {
+            Some(dl) => tokio::time::timeout_at(dl, stream.read(&mut tmp))
+                .await
+                .map_err(|_| Error::new(ErrorKind::Timeout, "body read timed out"))?
+                .map_err(|e| Error::new(ErrorKind::Body, format!("body read error: {e}")))?,
+            None => stream
+                .read(&mut tmp)
+                .await
+                .map_err(|e| Error::new(ErrorKind::Body, format!("body read error: {e}")))?,
+        };
+        if n > 0 {
+            self.buf.extend_from_slice(&tmp[..n]);
+        }
+        Ok(n)
+    }
+
+    async fn next_chunked_inner(&mut self) -> Result<Option<Vec<u8>>, Error> {
         loop {
             let state = match &self.mode {
                 BodyMode::Chunked(ChunkedState::Done) => {
-                    self.finish_to_pool();
                     return Ok(None);
                 }
                 BodyMode::Chunked(ChunkedState::SizeLine) => 0,
@@ -1816,7 +1823,33 @@ async fn read_head_bytes_from<S: tokio::io::AsyncRead + Unpin>(
     Ok((http_11, status, headers, leftover))
 }
 
-fn parse_content_length(headers: &HeaderMap) -> Result<Option<u64>, Error> {
+pub(crate) fn decode_chunked_bytes(
+    input: &[u8],
+    read_step: usize,
+    max_body_bytes: usize,
+) -> Result<Vec<u8>, Error> {
+    let mut raw = RawBody {
+        stream: Some(crate::_fuzz::SliceReader::new(input, read_step)),
+        buf: Vec::new(),
+        mode: BodyMode::Chunked(ChunkedState::SizeLine),
+        keep_alive: false,
+        pool: None,
+        deadline: None,
+        max_body_bytes,
+        bytes_read: 0,
+    };
+    let mut out = Vec::new();
+    loop {
+        let chunk = crate::now_or_never(raw.next_chunked_inner())
+            .expect("in-memory SliceReader never returns Pending")?;
+        match chunk {
+            Some(bytes) => out.extend_from_slice(&bytes),
+            None => return Ok(out),
+        }
+    }
+}
+
+pub(crate) fn parse_content_length(headers: &HeaderMap) -> Result<Option<u64>, Error> {
     let mut resolved: Option<u64> = None;
     for val in headers.get_all(header::CONTENT_LENGTH) {
         let s = val
@@ -1847,7 +1880,7 @@ fn parse_content_length(headers: &HeaderMap) -> Result<Option<u64>, Error> {
     Ok(resolved)
 }
 
-fn parse_response_head(head: &[u8]) -> Result<(bool, StatusCode, HeaderMap), String> {
+pub(crate) fn parse_response_head(head: &[u8]) -> Result<(bool, StatusCode, HeaderMap), String> {
     let text =
         std::str::from_utf8(head).map_err(|_| "response head is not valid UTF-8".to_owned())?;
     let mut lines = text.split("\r\n");

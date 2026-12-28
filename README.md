@@ -110,7 +110,7 @@ Reproduce locally:
 cargo run --release --example bench
 ```
 
-## Running checks locally
+## Running checks and fuzzing
 
 ```sh
 cargo fmt --all -- --check
@@ -119,13 +119,25 @@ cargo test --all-targets
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-`testdata/gzip/gen_vectors.py` regenerates the Python `zlib` differential vectors (stored, fixed-Huffman, dynamic-Huffman, long overlapping runs, Huffman-only, empty, concatenated members, and `FHCRC`/`FEXTRA`/`FNAME`/`FCOMMENT` header flags).
+The test suite combines unit tests, loopback TLS/HTTP/WebSocket integration tests, Python `zlib` differential gzip vectors (regenerated with `testdata/gzip/gen_vectors.py`), and deterministic randomized property and mutation regression tests in `tests/fuzz_regression.rs` covering gzip decompression, HTTP/1.1 response heads, chunked framing, WebSocket framing, WHATWG URL parsing, and header validation.
+
+For coverage-guided fuzzing with libFuzzer, `fuzz/` provides six `cargo-fuzz` targets (`gzip_diff`, `http_head`, `http_chunked`, `ws_frame`, `url_parse`, and `headers_parse`) with seed gzip inputs in `fuzz/corpus/gzip_diff/`:
+
+```sh
+cargo +nightly fuzz run gzip_diff -- -max_total_time=15
+```
+
+GitHub Actions runs a 15-second-per-target `fuzz-smoke` job weekly and on `workflow_dispatch`, while push and pull-request CI stays fast on stable Rust.
 
 ## Tradeoffs and limits
 
 - **HTTP/1.1 only:** No HTTP/2 or HTTP/3 framing. That is the main reason the whole crate stays small and auditable.
 - **Buffered gzip:** `Response::chunk()` streams plain bodies directly off the socket, while `Content-Encoding: gzip` responses are bounded-read and inflated up to `max_body_bytes` before yielding chunks.
 - **No `permessage-deflate`:** WebSocket transport covers core RFC 6455 framing without compressed frame extensions.
+
+## Deep dive
+
+Read the full engineering write-up on the TLS 1.3 `idle_and_open()` 3-stage liveness probe and the five zero-unsafe DEFLATE/CRC-32 optimizations at [zainalzh.github.io/writing/barehttp-tls13-deflate.html](https://zainalzh.github.io/writing/barehttp-tls13-deflate.html).
 
 ## License
 
