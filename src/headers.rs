@@ -223,6 +223,14 @@ impl fmt::Display for HeaderName {
     }
 }
 
+impl std::str::FromStr for HeaderName {
+    type Err = InvalidHeader;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_from_str(s)
+    }
+}
+
 impl TryFrom<&str> for HeaderName {
     type Error = InvalidHeader;
 
@@ -294,6 +302,14 @@ impl fmt::Debug for HeaderValue {
         } else {
             fmt::Debug::fmt(&String::from_utf8_lossy(&self.value), f)
         }
+    }
+}
+
+impl std::str::FromStr for HeaderValue {
+    type Err = InvalidHeader;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::from_bytes(s.as_bytes())
     }
 }
 

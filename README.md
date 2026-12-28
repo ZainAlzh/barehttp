@@ -33,7 +33,7 @@ Standard Rust HTTP + WebSocket stacks pull in 150–250+ transitive crates acros
 | `src/ws.rs` | 1,133 | RFC 6455 WebSocket client & server (`connect_async`, `connect_async_with_timeout`, `accept_async`, `accept_hdr_async`), fragmented message reassembly with interleaved control frames, graceful `close_handshake`, cursor-buffered framing, and strict Close code validation |
 | `src/url.rs` | 808 | Strict ASCII / WHATWG-compatible URL parser: full-width ASCII & ideographic-dot folding, percent-decoded host normalization, 1–4 part decimal/octal/hex IPv4 canonicalization, CRLF/control rejection, and RFC 3986 relative resolution |
 | `src/gzip_reference.rs` | 525 | Independent reference DEFLATE decoder used exclusively in `#[cfg(test)]` for 5,000+ differential fuzz, bitflip, and truncation checks |
-| `src/headers.rs` | 436 | `Method`, `StatusCode`, `HeaderName`, `HeaderValue` (with `set_sensitive(true)` redaction), and `HeaderMap` enforcing RFC 9110 `tchar` tokens |
+| `src/headers.rs` | 452 | `Method`, `StatusCode`, `HeaderName`, `HeaderValue` (with `set_sensitive(true)` redaction), and `HeaderMap` enforcing RFC 9110 `tchar` tokens |
 | `src/tls.rs` | 144 | `MaybeTlsStream`, `platform_client_config()`, and fail-closed DER `pinned_client_config()` (explicit `aws-lc-rs` provider) |
 | `src/lib.rs` | 85 | Public exports, `#![forbid(unsafe_code)]`, AWS-LC SHA-256 & CSPRNG helpers, `now_or_never`, `catch_unwind` |
 
