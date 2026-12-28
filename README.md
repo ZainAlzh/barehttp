@@ -1,59 +1,33 @@
 # barehttp
 
-Zero-`unsafe`, minimal-dependency async **HTTP/1.1**, **SSE**, **RFC 6455 WebSocket** (client + server), **pure-Rust DEFLATE/gzip**, **TLS**, and **WHATWG URL** stack built directly on `tokio` + `rustls` + `aws-lc-rs`.
+A `#![forbid(unsafe_code)]` async HTTP/1.1, SSE, RFC 6455 WebSocket (client and server), pure-Rust DEFLATE/gzip, TLS, and WHATWG URL crate built directly on `tokio`, `rustls`, and `aws-lc-rs`.
 
-No `hyper`. No `reqwest`. No `tungstenite`. No `flate2`. No `url`. No `http`. No `futures-util`.
+## Why I built this
 
-```rust
-#![forbid(unsafe_code)]
-```
+When we generated the third-party license notices for our desktop client, the Rust binary was linking roughly 400 crates. Nearly half of that dependency graph came from pulling in `hyper`, `reqwest`, `tokio-tungstenite`, `flate2`, `url`, and `http` just to make HTTP/1.1 requests, read SSE streams, keep a WebSocket open, and decompress gzip responses.
 
----
+`barehttp` replaces all of those layers with one small, readable crate (~7.4k lines including inline tests and a reference decoder) on top of 7 direct dependencies: `tokio`, `rustls`, `tokio-rustls`, `aws-lc-rs`, `rustls-platform-verifier`, `serde`, and `serde_json`. One engineer can read the entire transport from socket to JSON parser in an afternoon.
 
-## Why `barehttp`?
+## What's inside
 
-Standard Rust HTTP + WebSocket stacks pull in 150–250+ transitive crates across `hyper`, `reqwest`, `tokio-tungstenite`, `flate2`/`miniz_oxide`, `url`, and `http`. `barehttp` implements the core wire protocols in **~7,400 lines of `#![forbid(unsafe_code)]` Rust** (including inline unit tests and reference decoder) on top of **7 direct dependencies**:
+- **HTTP/1.1 client (`src/http.rs`):** Keep-alive connection pool, streaming `chunk()` reads for SSE/large bodies, chunked transfer decoding, HTTP and HTTPS `CONNECT` proxy support (including `Proxy-Authorization`), configurable redirect policies, and per-request caps on both wire and decompressed bytes.
+- **Pure-Rust DEFLATE/gzip (`src/gzip.rs`, `src/gzip_reference.rs`):** Stored, fixed-Huffman, and dynamic-Huffman RFC 1951/1952 decompression with a 9-bit fast lookup table, slice-by-8 CRC-32, period-doubling overlapping match copies, concatenated members, and hard output caps. Tested against Python `zlib` vectors and 5,000+ differential bitflip and truncation checks against an independent reference decoder.
+- **RFC 6455 WebSocket client and server (`src/ws.rs`):** `connect_async`, `connect_async_with_timeout`, `accept_async`, and `accept_hdr_async` with fragmented message reassembly, interleaved control frames, graceful `close_handshake`, cursor-buffered framing (with idle capacity shrinking), and strict Close code validation.
+- **WHATWG URL parser (`src/url.rs`):** Full-width ASCII and ideographic dot folding, percent-decoded host canonicalization, 1-to-4-part decimal/octal/hex IPv4 literals, CRLF/control rejection, and RFC 3986 relative resolution.
+- **Headers and TLS (`src/headers.rs`, `src/tls.rs`):** RFC 9110 `tchar` header validation, `HeaderValue::set_sensitive(true)` redaction, native OS trust via `platform_client_config()`, and fail-closed DER pinning via `pinned_client_config()`. Every `rustls::ClientConfig` binds `aws-lc-rs` explicitly so it never depends on a process-global crypto provider.
 
-| Direct dependency | Role |
-| :--- | :--- |
-| `tokio` | Async TCP runtime, timers, and I/O traits |
-| `rustls` + `tokio-rustls` | TLS 1.2 / 1.3 transport (explicit `aws-lc-rs` provider, zero global default) |
-| `aws-lc-rs` | CSPRNG, SHA-1 (`Sec-WebSocket-Accept`), SHA-256, TLS crypto |
-| `rustls-platform-verifier` | Native OS root-certificate verification |
-| `serde` + `serde_json` | JSON request/response helpers |
+## Real transport traps handled here
 
----
+Most of the defensive code in this crate exists because we hit the failure mode in practice:
 
-## Architecture & Module Map
-
-| Module | LOC | What it implements |
-| :--- | ---: | :--- |
-| `src/http.rs` | 3,155 | Async HTTP/1.1 client, keep-alive connection pool with TLS 1.3 post-handshake awareness, streaming `chunk()` / SSE reads, chunked transfer decoding, HTTP & HTTPS `CONNECT` proxies (with `Proxy-Authorization`), configurable redirect policies, and per-request wire + decompressed byte caps |
-| `src/gzip.rs` | 1,149 | Pure-Rust RFC 1952 (gzip) & RFC 1951 (DEFLATE) bounded decompressor: stored, fixed-Huffman, and dynamic-Huffman blocks with 9-bit fast LUT, slice-by-8 CRC-32, period-doubling overlapping-match copy, concatenated members, and anti-zip-bomb caps |
-| `src/ws.rs` | 1,133 | RFC 6455 WebSocket client & server (`connect_async`, `connect_async_with_timeout`, `accept_async`, `accept_hdr_async`), fragmented message reassembly with interleaved control frames, graceful `close_handshake`, cursor-buffered framing, and strict Close code validation |
-| `src/url.rs` | 808 | Strict ASCII / WHATWG-compatible URL parser: full-width ASCII & ideographic-dot folding, percent-decoded host normalization, 1–4 part decimal/octal/hex IPv4 canonicalization, CRLF/control rejection, and RFC 3986 relative resolution |
-| `src/gzip_reference.rs` | 525 | Independent reference DEFLATE decoder used exclusively in `#[cfg(test)]` for 5,000+ differential fuzz, bitflip, and truncation checks |
-| `src/headers.rs` | 452 | `Method`, `StatusCode`, `HeaderName`, `HeaderValue` (with `set_sensitive(true)` redaction), and `HeaderMap` enforcing RFC 9110 `tchar` tokens |
-| `src/tls.rs` | 144 | `MaybeTlsStream`, `platform_client_config()`, and fail-closed DER `pinned_client_config()` (explicit `aws-lc-rs` provider) |
-| `src/lib.rs` | 85 | Public exports, `#![forbid(unsafe_code)]`, AWS-LC SHA-256 & CSPRNG helpers, `now_or_never`, `catch_unwind` |
-
----
-
-## Security & Protocol Invariants
-
-- **`#![forbid(unsafe_code)]`** crate-wide.
-- **TLS 1.3-safe keep-alive pooling:** Idle plain sockets are checked via non-blocking `poll_peek`. Idle TLS sockets drain waiting records non-blockingly through `rustls` (`read_tls` + `process_new_packets`), so legitimate TLS 1.3 post-handshake `NewSessionTicket` / `KeyUpdate` records keep pooled connections alive while TLS `close_notify` alerts and unsolicited plaintext cause immediate eviction *before* any non-idempotent request (such as `POST`) is written.
-- **Anti-smuggling & strict RFC 9112 framing:** Rejects whitespace before header colons (`Content-Length : 5`), rejects conflicting `Content-Length` headers, applies chunked decoding only when `chunked` is the final `Transfer-Encoding`, disables connection reuse when both `Transfer-Encoding` and `Content-Length` appear, and skips `1xx` informational responses.
-- **Cross-origin redirect protection:** Automatically strips `Authorization`, `Proxy-Authorization`, `Host`, `Cookie`, and any header marked `HeaderValue::set_sensitive(true)` across origin changes.
-- **Gzip bomb & heap-amplification defense:** Validates gzip magic/method *before* reading untrusted trailer `ISIZE`, bounds initial buffer reservation, and enforces hard caps on both wire bytes and inflated output bytes (`Error::is_over_limit()`).
-- **Explicit TLS provider pinning:** Every `rustls::ClientConfig` binds `aws-lc-rs` directly, never relying on `CryptoProvider::install_default`. `pinned_client_config()` fails closed on malformed DER or empty root sets.
-- **RFC 6455 WebSocket hardening:** Bounded connect/upgrade timeouts (`DEFAULT_CONNECT_TIMEOUT = 30s`), strict `Upgrade`/`Connection`/`Sec-WebSocket-Version: 13` verification (with `426 Upgrade Required`), RFC 6455 §7.4.1 Close code validation, UTF-8 char-boundary truncation on close reasons, and 64 MiB frame/message caps.
-
----
+- **TLS 1.3 keep-alive sockets killing `POST`s after a server restart:** Checking only connection age lets a stale pooled socket fail a non-idempotent `POST` with `"connection closed before response"`. A naive TCP `poll_peek` fixes plain HTTP, but breaks TLS 1.3 because servers legitimately send post-handshake `NewSessionTicket` and `KeyUpdate` records on idle sockets. `barehttp` checks `rustls` state first, then drains waiting encrypted records non-blockingly through `rustls`: post-handshake tickets keep the connection pooled, while `close_notify` alerts and unsolicited plaintext evict the socket before a single request byte goes out.
+- **Gzip bombs and untrusted length headers:** A server can send a `Content-Length: 134217728` header on a 0-byte reply or a tiny gzip payload with `ISIZE = 0xFFFFFFFF`. `barehttp` caps initial plain-body reservations at 8 MiB, validates gzip magic and method before touching `ISIZE`, bounds initial inflate allocation, and enforces `max_body_bytes` on both compressed wire bytes and inflated output (`Error::is_over_limit()`).
+- **RFC 9112 smuggling and redirect leaks:** Rejects whitespace before header colons (`Content-Length : 5`), rejects conflicting `Content-Length` headers, requires `chunked` to be the final `Transfer-Encoding`, disables keep-alive if both `Transfer-Encoding` and `Content-Length` appear, and strips `Authorization`, `Proxy-Authorization`, `Host`, `Cookie`, and any `set_sensitive(true)` header on cross-origin redirects.
+- **WebSocket handshake and close edge cases:** Enforces a default 30s connect/upgrade timeout (configurable via `connect_async_with_timeout`), checks `Connection: Upgrade` on both client and server, replies `426 Upgrade Required` on unsupported `Sec-WebSocket-Version`, rejects reserved RFC 6455 wire Close codes (`1005`, `1006`, etc.), and truncates oversized close reasons on valid UTF-8 char boundaries.
 
 ## Quickstart
 
-### HTTP/1.1 Keep-Alive Client
+### HTTP/1.1 client
 
 ```rust
 use std::time::Duration;
@@ -69,7 +43,7 @@ async fn main() -> Result<(), barehttp::Error> {
         .build()?;
 
     let mut token = HeaderValue::from_str("Bearer secret-token").unwrap();
-    token.set_sensitive(true); // redacted in Debug and stripped on cross-origin redirect
+    token.set_sensitive(true); // redacted in Debug and stripped on cross-origin redirects
 
     let body = client
         .get("https://example.com/")
@@ -85,7 +59,7 @@ async fn main() -> Result<(), barehttp::Error> {
 }
 ```
 
-### RFC 6455 WebSocket Client & Server
+### WebSocket client
 
 ```rust
 use std::time::Duration;
@@ -100,28 +74,29 @@ if let Some(msg) = stream.next().await {
     println!("got: {:?}", msg?);
 }
 let _peer = stream
-    .close_handshake(Some(CloseFrame { code: 1000, reason: "done".into() }), Duration::from_secs(2))
+    .close_handshake(
+        Some(CloseFrame { code: 1000, reason: "done".into() }),
+        Duration::from_secs(2),
+    )
     .await?;
 ```
 
-Run the self-contained loopback example (no external network required):
+Run the self-contained loopback HTTP + WebSocket example (no external network required):
 
 ```sh
 cargo run --example fetch_and_ws
 ```
 
----
-
-## Local Loopback Benchmarks
+## Benchmarks
 
 Measured on Linux x86_64 (`cargo run --release --example bench`, single-connection loopback, Rust 1.98):
 
-| Benchmark | Measured Throughput | Latency |
+| Workload | Throughput | Latency |
 | :--- | ---: | ---: |
-| HTTP/1.1 keep-alive (`5,000` sequential reqs, 1 conn) | **94,926 req/s** | **10.5 µs/req** |
-| RFC 6455 WebSocket 256 B binary RTT (`10,000` msgs) | **98,367 rtt/s** | **10.2 µs/rtt** |
-| Pure-Rust DEFLATE dynamic-Huffman (`122.5 MiB`) | **630.1 MiB/s** | — |
-| Pure-Rust gzip stored + slice-by-8 CRC-32 (`200.0 MiB`) | **2,798.5 MiB/s** | — |
+| HTTP/1.1 keep-alive (5,000 sequential reqs, 1 conn) | **94,926 req/s** | **10.5 us/req** |
+| RFC 6455 WebSocket 256 B binary RTT (10,000 msgs) | **98,367 rtt/s** | **10.2 us/rtt** |
+| Pure-Rust DEFLATE dynamic-Huffman (122.5 MiB) | **630.1 MiB/s** | |
+| Pure-Rust gzip stored + slice-by-8 CRC-32 (200.0 MiB) | **2,798.5 MiB/s** | |
 
 Reproduce locally:
 
@@ -129,9 +104,7 @@ Reproduce locally:
 cargo run --release --example bench
 ```
 
----
-
-## Verification & Differential Testing
+## Running checks locally
 
 ```sh
 cargo fmt --all -- --check
@@ -140,18 +113,14 @@ cargo test --all-targets
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-`src/gzip.rs` includes deterministic differential vectors generated by Python's `zlib` (`testdata/gzip/gen_vectors.py`) across stored, fixed-Huffman, dynamic-Huffman, long overlapping runs, Huffman-only, empty, concatenated-member, and `FHCRC`/`FEXTRA`/`FNAME`/`FCOMMENT` headers, plus 5,000+ bitflip and truncation tests checked against `src/gzip_reference.rs`.
+`testdata/gzip/gen_vectors.py` regenerates the Python `zlib` differential vectors (stored, fixed-Huffman, dynamic-Huffman, long overlapping runs, Huffman-only, empty, concatenated members, and `FHCRC`/`FEXTRA`/`FNAME`/`FCOMMENT` header flags).
 
----
+## Tradeoffs and limits
 
-## Intentional Scope & Non-Goals
-
-- **HTTP/1.1 only:** No HTTP/2 or HTTP/3 framing (by design, to keep the transport small, auditable, and zero-`hyper`).
-- **Buffered gzip:** `Response::chunk()` streams plain responses directly off the socket, while `Content-Encoding: gzip` responses are bounded-read and inflated once up to `max_body_bytes` before yielding chunks.
-- **No `permessage-deflate`:** WebSocket transport implements core RFC 6455 framing without compressed frame extensions.
-
----
+- **HTTP/1.1 only:** No HTTP/2 or HTTP/3 framing. That is the main reason the whole crate stays small and auditable.
+- **Buffered gzip:** `Response::chunk()` streams plain bodies directly off the socket, while `Content-Encoding: gzip` responses are bounded-read and inflated up to `max_body_bytes` before yielding chunks.
+- **No `permessage-deflate`:** WebSocket transport covers core RFC 6455 framing without compressed frame extensions.
 
 ## License
 
-Dual-licensed under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
