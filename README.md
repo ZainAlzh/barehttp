@@ -1,6 +1,12 @@
 # barehttp
 
-A `#![forbid(unsafe_code)]` async HTTP/1.1, SSE, RFC 6455 WebSocket (client and server), pure-Rust DEFLATE/gzip, TLS, and WHATWG URL crate built directly on `tokio`, `rustls`, and `aws-lc-rs`.
+A `#![forbid(unsafe_code)]` async HTTP/1.1, SSE, RFC 6455 WebSocket (client and server), pure-Rust DEFLATE/gzip, TLS, and WHATWG URL crate built directly on `tokio`, `rustls`, and `aws-lc-rs`. Extracted from [Cohorra Desk](https://app.cohorra.com).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-bench-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/architecture-bench-light.png">
+  <img alt="barehttp dependency collapse from ~400 crates to 7 direct dependencies and verified loopback throughput benchmarks" src="assets/architecture-bench-dark.png">
+</picture>
 
 ## Why I built this
 
